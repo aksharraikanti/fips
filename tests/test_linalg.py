@@ -339,28 +339,46 @@ def test_dense_form_factors_once_for_logdet_condition_and_every_solver(monkeypat
     """A dense form's log-determinant, condition number and solvers share one Cholesky factorization, and a pickle does not carry it."""
     A = DenseOperator(spd_dense(np.random.default_rng(0), 6))
     calls = []
-    real = forms.get_lapack_funcs
+    real = forms.cholesky
 
-    def counting(names, arrays, *args, **kwargs):
-        def count(f):
-            def factor(*a, **k):
-                calls.append("potrf")
-                return f(*a, **k)
+    def counting(*args, **kwargs):
+        calls.append("cholesky")
+        return real(*args, **kwargs)
 
-            return factor
-
-        funcs = real(names, arrays, *args, **kwargs)
-        return tuple(count(f) if f.__name__.endswith("potrf") else f for f in funcs)
-
-    monkeypatch.setattr(forms, "get_lapack_funcs", counting)
+    monkeypatch.setattr(forms, "cholesky", counting)
     A.logdet()
     A._correlation_condition()
     b = np.arange(6.0)
     first, second = A._solver(), A._solver()
     np.testing.assert_array_equal(first(b), second(b))
     np.testing.assert_allclose(A.array @ first(b), b, atol=1e-10)
-    assert calls == ["potrf"]
+    assert calls == ["cholesky"]
     assert "_upper_factor" not in pickle.loads(pickle.dumps(A)).__dict__
+
+
+def test_a_dense_covariance_keeps_one_cholesky_factor(monkeypatch):
+    """A covariance's lower factor (made by its check, kept for draws) is the one its solves and log-determinant read: no second copy, and no factoring in ``solve``."""
+    space = Space({"x": pd.RangeIndex(6, name="i")})
+    S = Covariance(np.diag(np.arange(1.0, 7.0)) + 0.5, space).data
+    assert np.shares_memory(S._upper_factor, S._root.array)
+    calls = []
+    real, real_solve = forms.cholesky, forms.solve
+
+    def counting(*a, **k):
+        calls.append("cholesky")
+        return real(*a, **k)
+
+    def solving(*a, **k):
+        calls.append("solve")  # scipy's solve factors inside
+        return real_solve(*a, **k)
+
+    monkeypatch.setattr(forms, "cholesky", counting)
+    monkeypatch.setattr(forms, "solve", solving)
+    b = np.arange(6.0)
+    np.testing.assert_allclose(S.array @ S.solve(b), b, atol=1e-10)
+    S.solve(b)
+    S.logdet()
+    assert calls == []
 
 
 def test_dottest_catches_a_wrong_adjoint():
